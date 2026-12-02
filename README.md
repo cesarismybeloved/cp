@@ -239,14 +239,6 @@ Yes, it's a file-copying utility. It won't write your literature club applicatio
 
 Designed for Linux and UNIX-like systems, with no extra runtime dependencies.
 
-> [!NOTE]
-> **Project status**
->
-> The latest source changes have not yet been verified by a fresh build and test run. Reflink handling, special files, symlink-cycle detection, `umask` handling, and partial-copy cleanup still need validation.
->
-> Before relying on this version with important files, run `cargo build --release`, `cargo test`, and `cargo clippy --all-targets`.
->
-> I know you trust me. But make a backup anyway. ♡
 
 ## Requirements
 
