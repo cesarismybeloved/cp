@@ -1,11 +1,13 @@
 # cp-rs build and install.
 #
 #   make              build the release binary
+#   make fmt          format the source with rustfmt (build does not do it)
+#   make dev          build the debug binary
 #   make test         run the test suite
 #   make clippy       run clippy (warnings are shown, not fatal)
 #   make check        test + clippy
 #   make install      install to $(PREFIX)/bin/$(BINNAME)
-#   make uninstall    remove the installed binary
+#   make uninstall    remove $(PREFIX)/bin/$(BINNAME)
 #   make clean        remove build output
 #
 # Variables (override on the command line or in the environment):
@@ -16,23 +18,29 @@
 #   CARGO     cargo command to use.
 
 PREFIX  ?= /usr/local
-BINNAME ?= cp
+BINNAME ?= cp-rs
 CARGO   ?= cargo
 BIN     := target/release/cp
 
-.PHONY: all build test clippy check install uninstall clean
+.PHONY: all build dev fmt test clippy check install uninstall clean
 
 all: build
 
 build:
-	$(CARGO) fmt
 	$(CARGO) build --release
 
 dev:
-	$(CARGO) fmt
 	$(CARGO) build
 
+fmt:
+	$(CARGO) fmt
+
 test:
+	$(CARGO) test
+
+ever:
+	$(CARGO) fmt
+	$(CARGO) clippy --all-targets
 	$(CARGO) test
 
 clippy:
@@ -42,11 +50,11 @@ check: test clippy
 
 install: build
 	install -d "$(DESTDIR)$(PREFIX)/bin"
-	install -m 755 "$(BIN)" "$(DESTDIR)$(PREFIX)/bin/cp"
-	@echo "installed $(DESTDIR)$(PREFIX)/bin/cp"
+	install -m 755 "$(BIN)" "$(DESTDIR)$(PREFIX)/bin/$(BINNAME)"
+	@echo "installed $(DESTDIR)$(PREFIX)/bin/$(BINNAME)"
 
 uninstall:
-	rm -f "$(DESTDIR)$(PREFIX)/bin/cp"
+	rm -f "$(DESTDIR)$(PREFIX)/bin/$(BINNAME)"
 
 clean:
 	$(CARGO) clean

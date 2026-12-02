@@ -54,7 +54,10 @@ pub struct Options {
     pub update: bool,
     pub verbose: bool,
     pub quiet: bool,
-    pub preserve: bool,
+    pub preserve_mode: bool,
+    pub preserve_ownership: bool,
+    pub preserve_timestamps: bool,
+    pub preserve_acl: bool,
     pub preserve_links: bool,
     pub preserve_xattr: bool,
     pub no_target_directory: bool,
@@ -84,7 +87,10 @@ impl Default for Options {
             update: false,
             verbose: false,
             quiet: false,
-            preserve: false,
+            preserve_mode: false,
+            preserve_ownership: false,
+            preserve_timestamps: false,
+            preserve_acl: false,
             preserve_links: false,
             preserve_xattr: false,
             no_target_directory: false,
@@ -149,6 +155,7 @@ A familiar little command, with a little more personality.
       --no-progress      never show the progress bar
       --report           print one [OK] line per copy even when not on a terminal
   -V                     verify every copy with SHA-256 (cp-rs extension)
+      --verify           verify every copy with SHA-256 (same as -V)
       --reflink[=WHEN]   auto (default), always, never; see README
       --stats            print copy statistics to stderr
   -q, --quiet            suppress verbose output and statistics
@@ -253,7 +260,7 @@ where
                 'u' => o.update = true,
                 'v' => o.verbose = true,
                 'q' => o.quiet = true,
-                'p' => o.preserve = true,
+                'p' => preserve_default(&mut o),
                 'l' => o.link = LinkMode::Hard,
                 's' => o.link = LinkMode::Symbolic,
                 'P' => symlinks = Some(SymlinkMode::Never),
@@ -290,9 +297,16 @@ where
     Ok(Parsed::Run(o))
 }
 
+fn preserve_default(o: &mut Options) {
+    o.preserve_mode = true;
+    o.preserve_ownership = true;
+    o.preserve_timestamps = true;
+    o.preserve_acl = true;
+}
+
 fn archive(o: &mut Options, symlinks: &mut Option<SymlinkMode>) {
     o.recursive = true;
-    o.preserve = true;
+    preserve_default(o);
     o.preserve_links = true;
     o.preserve_xattr = true;
     *symlinks = Some(SymlinkMode::Never);
@@ -307,17 +321,19 @@ fn force(o: &mut Options) {
 
 fn apply_preserve_list(o: &mut Options, value: Option<&str>) -> Result<(), String> {
     let Some(list) = value else {
-        o.preserve = true;
+        preserve_default(o);
         return Ok(());
     };
     for item in list.split(',') {
         match item {
             "all" => {
-                o.preserve = true;
+                preserve_default(o);
                 o.preserve_links = true;
                 o.preserve_xattr = true;
             }
-            "mode" | "ownership" | "timestamps" => o.preserve = true,
+            "mode" => o.preserve_mode = true,
+            "ownership" => o.preserve_ownership = true,
+            "timestamps" => o.preserve_timestamps = true,
             "links" => o.preserve_links = true,
             "xattr" => o.preserve_xattr = true,
             other => return Err(format!("invalid argument '{other}' for '--preserve'")),

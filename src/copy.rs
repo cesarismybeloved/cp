@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fs::{self, Metadata, Permissions};
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{lchown, symlink, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -42,6 +43,7 @@ pub struct Copier {
     /// Device of the current top-level source, for -x.
     root_dev: Option<u64>,
     progress: Progress,
+    verify_buf: Vec<u8>,
 }
 
 impl Copier {
@@ -57,6 +59,7 @@ impl Copier {
             report_overflow: false,
             root_dev: None,
             progress: Progress::new(pal),
+            verify_buf: Vec::new(),
         }
     }
 
@@ -183,8 +186,12 @@ impl Copier {
             ProgressMode::Auto => io::stderr().is_terminal() && !self.opts.verbose && !interactive,
         };
         if wanted && !self.opts.quiet {
-            let follow = self.opts.symlinks == SymlinkMode::Always;
-            let total = progress::total_bytes(sources, self.opts.recursive, follow);
+            let total = progress::total_bytes(
+                sources,
+                self.opts.recursive,
+                self.opts.symlinks,
+                self.opts.one_file_system,
+            );
             self.progress.enable(total);
         }
     }
@@ -216,8 +223,21 @@ impl Copier {
     fn xattr_set(&self) -> Option<metadata::XattrSet> {
         if self.opts.preserve_xattr {
             Some(metadata::XattrSet::All)
-        } else if self.opts.preserve {
+        } else if self.opts.preserve_acl {
             Some(metadata::XattrSet::AclOnly)
+        } else {
+            None
+        }
+    }
+
+    fn preserve_what(&self) -> Option<metadata::Preserve> {
+        if self.opts.preserve_mode || self.opts.preserve_ownership || self.opts.preserve_timestamps
+        {
+            Some(metadata::Preserve {
+                mode: self.opts.preserve_mode,
+                ownership: self.opts.preserve_ownership,
+                timestamps: self.opts.preserve_timestamps,
+            })
         } else {
             None
         }
@@ -247,6 +267,17 @@ impl Copier {
             Ok(meta) => {
                 self.root_dev = Some(meta.dev());
                 self.copy_entry(src, dst, &meta);
+            }
+            Err(e)
+                if self.opts.link == LinkMode::Symbolic && e.kind() == io::ErrorKind::NotFound =>
+            {
+                match fs::symlink_metadata(src) {
+                    Ok(meta) => {
+                        self.root_dev = Some(meta.dev());
+                        self.copy_file(src, dst, &meta);
+                    }
+                    Err(le) => self.err(format!("cannot stat {}: {}", quote(src), io_msg(&le))),
+                }
             }
             Err(e) => self.err(format!("cannot stat {}: {}", quote(src), io_msg(&e))),
         }
@@ -315,8 +346,15 @@ impl Copier {
             return;
         }
 
-        match fs::symlink_metadata(dst) {
+        let dst_meta = fs::symlink_metadata(dst);
+        let existed_dir = match &dst_meta {
+            Ok(dm) if dm.is_dir() => true,
+            Ok(dm) if dm.is_symlink() => fs::metadata(dst).is_ok_and(|m| m.is_dir()),
+            _ => false,
+        };
+        match dst_meta {
             Ok(dm) if dm.is_dir() => {}
+            Ok(dm) if dm.is_symlink() && existed_dir => {}
             Ok(_) => {
                 if !self.opts.force {
                     self.err(format!(
@@ -326,10 +364,9 @@ impl Copier {
                     ));
                     return;
                 }
-                if let Err(e) = fs::remove_file(dst).and_then(|_| {
-                    interrupt::record(interrupt::Kind::Dir, dst);
-                    fs::create_dir(dst)
-                }) {
+                if let Err(e) =
+                    fs::remove_file(dst).and_then(|_| interrupt::create_dir_journaled(dst))
+                {
                     self.err(format!(
                         "cannot create directory {}: {}",
                         quote(dst),
@@ -339,8 +376,7 @@ impl Copier {
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                interrupt::record(interrupt::Kind::Dir, dst);
-                if let Err(e) = fs::create_dir(dst) {
+                if let Err(e) = interrupt::create_dir_journaled(dst) {
                     self.err(format!(
                         "cannot create directory {}: {}",
                         quote(dst),
@@ -388,8 +424,17 @@ impl Copier {
             }
         }
 
-        if self.opts.preserve {
-            if let Err(e) = metadata::apply(dst, meta) {
+        // Without -p, a new directory gets the source mode with the umask applied, as GNU cp
+        // does. It is set after the children, so a read-only source directory still copies.
+        // An existing destination directory keeps its own mode.
+        if !self.opts.preserve_mode && !existed_dir {
+            let mode = meta.mode() & 0o7777 & !strategy::current_umask();
+            if let Err(e) = fs::set_permissions(dst, Permissions::from_mode(mode)) {
+                self.err(format!("cannot set mode of {}: {}", quote(dst), io_msg(&e)));
+            }
+        }
+        if let Some(what) = self.preserve_what() {
+            if let Err(e) = metadata::apply(dst, meta, what) {
                 self.err(format!(
                     "cannot preserve attributes of {}: {}",
                     quote(dst),
@@ -445,8 +490,10 @@ impl Copier {
             metadata::copy_xattrs(src, dst, metadata::XattrSet::All)
                 .map_err(|e| format!("cannot copy attributes of {}: {}", quote(dst), io_msg(&e)))?;
         }
-        if self.opts.preserve {
+        if self.opts.preserve_ownership {
             let _ = lchown(dst, Some(meta.uid()), Some(meta.gid()));
+        }
+        if self.opts.preserve_mode {
             fs::set_permissions(dst, Permissions::from_mode(meta.mode() & 0o7777)).map_err(
                 |e| {
                     format!(
@@ -456,6 +503,8 @@ impl Copier {
                     )
                 },
             )?;
+        }
+        if self.opts.preserve_timestamps {
             let _ = strategy::set_times_nofollow(
                 dst,
                 (meta.atime(), meta.atime_nsec()),
@@ -477,15 +526,21 @@ impl Copier {
     fn copy_file_inner(&mut self, src: &Path, dst: &Path, meta: &Metadata) -> Result<(), String> {
         let existing = fs::symlink_metadata(dst).ok();
 
+        let replacing_symlink = self.opts.link == LinkMode::Symbolic
+            && (self.opts.force || self.opts.remove_destination)
+            && existing.as_ref().is_some_and(|m| m.is_symlink());
+
         // Refuse to write through a destination that is the source itself.
         // Uses followed metadata so a symlink pointing at src is caught too.
-        if let Ok(real) = fs::metadata(dst) {
-            if real.dev() == meta.dev() && real.ino() == meta.ino() {
-                return Err(format!(
-                    "{} and {} are the same file",
-                    quote(src),
-                    quote(dst)
-                ));
+        if !replacing_symlink {
+            if let Ok(real) = fs::metadata(dst) {
+                if real.dev() == meta.dev() && real.ino() == meta.ino() {
+                    return Err(format!(
+                        "{} and {} are the same file",
+                        quote(src),
+                        quote(dst)
+                    ));
+                }
             }
         }
 
@@ -496,23 +551,36 @@ impl Copier {
                     quote(dst)
                 ));
             }
-            if self.skip_existing(dst, meta, dm) {
+            let target_meta = if dm.is_symlink()
+                && self.opts.link == LinkMode::Copy
+                && !self.opts.remove_destination
+            {
+                fs::metadata(dst).ok()
+            } else {
+                None
+            };
+            let cmp_meta = target_meta.as_ref().unwrap_or(dm);
+            if self.skip_existing(dst, meta, cmp_meta) {
                 return Ok(());
             }
         }
 
         let mut exists = existing.is_some();
+        let mut dst_is_symlink = existing.as_ref().is_some_and(|m| m.is_symlink());
         // An existing destination keeps its own mode (as GNU cp does without -p).
         let mut existing_mode = fs::metadata(dst).ok().map(|m| m.mode() & 0o7777);
         if self.opts.remove_destination && exists {
             // --remove-destination: unlink first, so links and odd modes are not written through.
             remove_dst(dst)?;
             exists = false;
+            dst_is_symlink = false;
             existing_mode = None;
         }
         let mode = self.opts.link;
         match mode {
-            LinkMode::Copy => self.copy_data_or_hardlink(src, dst, meta, !exists, existing_mode)?,
+            LinkMode::Copy => {
+                self.copy_data_or_hardlink(src, dst, meta, !exists, existing_mode, dst_is_symlink)?
+            }
             LinkMode::Hard => {
                 self.make_hard_link(src, dst, exists)?;
                 self.record(src, dst, None);
@@ -570,6 +638,7 @@ impl Copier {
         meta: &Metadata,
         created: bool,
         existing_mode: Option<u32>,
+        dst_is_symlink: bool,
     ) -> Result<(), String> {
         let key = (meta.dev(), meta.ino());
         let track = self.opts.preserve_links && meta.nlink() > 1;
@@ -594,7 +663,7 @@ impl Copier {
             }
         }
 
-        self.data_copy(src, dst, meta, created, existing_mode)?;
+        self.data_copy(src, dst, meta, created, existing_mode, dst_is_symlink)?;
         if track {
             self.links.entry(key).or_insert_with(|| dst.to_path_buf());
         }
@@ -608,6 +677,7 @@ impl Copier {
         meta: &Metadata,
         created: bool,
         existing_mode: Option<u32>,
+        dst_is_symlink: bool,
     ) -> Result<(), String> {
         // Journal the file before writing it, so an interrupt can remove a partial copy.
         if created {
@@ -631,25 +701,47 @@ impl Copier {
             }
         };
 
+        let post = self.finish_data_copy(src, dst, meta, existing_mode, dst_is_symlink);
+        if let Err(err) = post {
+            if created {
+                let _ = fs::remove_file(dst);
+            }
+            return Err(err);
+        }
+
         self.stats.files += 1;
         self.stats.bytes += bytes;
         self.record(src, dst, Some(bytes));
         self.progress.add(bytes, &file_label(dst));
+        Ok(())
+    }
 
-        if self.opts.preserve {
-            metadata::apply(dst, meta).map_err(|e| {
-                format!(
-                    "cannot preserve attributes of {}: {}",
-                    quote(dst),
-                    io_msg(&e)
-                )
-            })?;
-        } else {
-            // Without -p: existing destinations keep their mode, new files get the
-            // source mode with the umask applied, as GNU cp does.
-            let mode = existing_mode.unwrap_or(meta.mode() & 0o7777 & !strategy::current_umask());
-            fs::set_permissions(dst, Permissions::from_mode(mode))
-                .map_err(|e| format!("cannot set mode of {}: {}", quote(dst), io_msg(&e)))?;
+    fn finish_data_copy(
+        &mut self,
+        src: &Path,
+        dst: &Path,
+        meta: &Metadata,
+        existing_mode: Option<u32>,
+        dst_is_symlink: bool,
+    ) -> Result<(), String> {
+        if !dst_is_symlink {
+            if let Some(what) = self.preserve_what() {
+                metadata::apply(dst, meta, what).map_err(|e| {
+                    format!(
+                        "cannot preserve attributes of {}: {}",
+                        quote(dst),
+                        io_msg(&e)
+                    )
+                })?;
+            }
+            if !self.opts.preserve_mode {
+                // Without --preserve=mode: existing destinations keep their mode, new files
+                // get the source mode with the umask applied, as GNU cp does.
+                let mode =
+                    existing_mode.unwrap_or(meta.mode() & 0o7777 & !strategy::current_umask());
+                fs::set_permissions(dst, Permissions::from_mode(mode))
+                    .map_err(|e| format!("cannot set mode of {}: {}", quote(dst), io_msg(&e)))?;
+            }
         }
 
         // Attributes and ACLs come after the mode: setting the mode rewrites the ACL mask.
@@ -664,14 +756,14 @@ impl Copier {
     }
 
     fn verify(&mut self, src: &Path, dst: &Path) -> Result<(), String> {
-        let a = sha256::hash_file(src).map_err(|e| {
+        let a = sha256::hash_file_with_buf(src, &mut self.verify_buf).map_err(|e| {
             format!(
                 "cannot read {} for verification: {}",
                 quote(src),
                 io_msg(&e)
             )
         })?;
-        let b = sha256::hash_file(dst).map_err(|e| {
+        let b = sha256::hash_file_with_buf(dst, &mut self.verify_buf).map_err(|e| {
             format!(
                 "cannot read {} for verification: {}",
                 quote(dst),
@@ -711,7 +803,7 @@ impl Copier {
             remove_dst(dst)?;
         }
         // Absolute target, so the link keeps working from any directory.
-        let target = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+        let target = absolute_link_target(src);
         symlink(&target, dst).map_err(|e| {
             format!(
                 "cannot create symbolic link {} to {}: {}",
@@ -756,8 +848,10 @@ impl Copier {
         interrupt::record(interrupt::Kind::File, dst);
         symlink(&target, dst)
             .map_err(|e| format!("cannot create symbolic link {}: {}", quote(dst), io_msg(&e)))?;
-        if self.opts.preserve {
+        if self.opts.preserve_ownership {
             let _ = lchown(dst, Some(meta.uid()), Some(meta.gid()));
+        }
+        if self.opts.preserve_timestamps {
             let _ = strategy::set_times_nofollow(
                 dst,
                 (meta.atime(), meta.atime_nsec()),
@@ -783,6 +877,20 @@ fn stat(path: &Path, follow: bool) -> io::Result<Metadata> {
     }
 }
 
+/// Absolute path for a symbolic link that points at `src`. Directory components are
+/// resolved, but the last component is not: a link given as the source keeps pointing
+/// at that link, not at its final target, as GNU cp does.
+fn absolute_link_target(src: &Path) -> PathBuf {
+    let dir = match src.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    match (fs::canonicalize(dir), src.file_name()) {
+        (Ok(real_dir), Some(name)) => real_dir.join(name),
+        _ => std::path::absolute(src).unwrap_or_else(|_| src.to_path_buf()),
+    }
+}
+
 /// True when `dst` resolves to a location at or below `src` (copying a directory into itself).
 fn is_inside(src: &Path, dst: &Path) -> bool {
     let Ok(src_real) = fs::canonicalize(src) else {
@@ -803,8 +911,12 @@ fn is_inside(src: &Path, dst: &Path) -> bool {
 
 /// `.` and `DIR/.` name a directory's contents, not a new entry inside the destination.
 fn is_dot_source(src: &Path) -> bool {
-    let s = src.as_os_str().to_string_lossy();
-    s == "." || s.ends_with("/.")
+    let bytes = src.as_os_str().as_bytes();
+    let Some(last) = bytes.iter().rposition(|&b| b != b'/') else {
+        return false;
+    };
+    let trimmed = &bytes[..=last];
+    trimmed == b"." || trimmed.ends_with(b"/.")
 }
 
 /// Path under the destination for --parents: normal components only.

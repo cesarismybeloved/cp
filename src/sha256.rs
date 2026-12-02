@@ -134,16 +134,17 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     state[7] = state[7].wrapping_add(h);
 }
 
-/// Hashes a file with a buffer sized to the file (4 KiB..1 MiB), so verifying
-/// thousands of small files does not allocate a megabyte per file.
-pub fn hash_file(path: &Path) -> io::Result<[u8; 32]> {
+/// Hashes a file reusing `buf` (grown up to 1 MiB as needed).
+pub fn hash_file_with_buf(path: &Path, buf: &mut Vec<u8>) -> io::Result<[u8; 32]> {
     let mut file = File::open(path)?;
     let len = file.metadata().map(|m| m.len()).unwrap_or(1 << 20);
     let size = len.clamp(4096, 1 << 20) as usize;
-    let mut buf = vec![0u8; size];
+    if buf.len() < size {
+        buf.resize(size, 0);
+    }
     let mut hasher = Sha256::new();
     loop {
-        match file.read(&mut buf) {
+        match file.read(&mut buf[..size]) {
             Ok(0) => break,
             Ok(n) => hasher.update(&buf[..n]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -151,6 +152,12 @@ pub fn hash_file(path: &Path) -> io::Result<[u8; 32]> {
         }
     }
     Ok(hasher.finish())
+}
+
+#[allow(dead_code)]
+pub fn hash_file(path: &Path) -> io::Result<[u8; 32]> {
+    let mut buf = Vec::new();
+    hash_file_with_buf(path, &mut buf)
 }
 
 impl Default for Sha256 {

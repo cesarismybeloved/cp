@@ -7,12 +7,14 @@
 
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::cli::SymlinkMode;
 use crate::colors::{Palette, Style};
 use crate::stats::human;
-use crate::ui::terminal_width;
+use crate::ui::terminal_width_fd;
 
 const BAR_WIDTH: usize = 24;
 const REDRAW_EVERY: Duration = Duration::from_millis(100);
@@ -65,13 +67,15 @@ impl Progress {
     }
 
     fn draw(&mut self, name: &str) {
-        let pct = (self.done.min(self.total) * 100)
-            .checked_div(self.total)
-            .unwrap_or(0) as usize;
+        let pct = if self.total == 0 {
+            0
+        } else {
+            ((u128::from(self.done.min(self.total)) * 100) / u128::from(self.total)) as usize
+        };
         let filled = BAR_WIDTH * pct / 100;
         let secs = self.started.elapsed().as_secs_f64().max(0.001);
         let rate = self.done as f64 / 1_048_576.0 / secs;
-        let room = terminal_width().saturating_sub(BAR_WIDTH + 48).max(8);
+        let room = terminal_width_fd(2).saturating_sub(BAR_WIDTH + 48).max(8);
         let name: String = name.chars().take(room).collect();
 
         let bar = format!(
@@ -104,11 +108,31 @@ impl Progress {
 
 /// Approximate number of bytes a copy of `sources` will move, used for the percentage.
 /// Symlinks count as zero, and the walk stops at a fixed depth so symlink loops end.
-pub fn total_bytes(sources: &[PathBuf], recursive: bool, follow: bool) -> u64 {
-    sources.iter().map(|s| walk(s, recursive, follow, 0)).sum()
+pub fn total_bytes(
+    sources: &[PathBuf],
+    recursive: bool,
+    symlinks: SymlinkMode,
+    one_file_system: bool,
+) -> u64 {
+    sources
+        .iter()
+        .map(|s| walk(s, recursive, symlinks, one_file_system, None, 0))
+        .sum()
 }
 
-fn walk(path: &Path, recursive: bool, follow: bool, depth: usize) -> u64 {
+fn walk(
+    path: &Path,
+    recursive: bool,
+    symlinks: SymlinkMode,
+    one_file_system: bool,
+    root_dev: Option<u64>,
+    depth: usize,
+) -> u64 {
+    let follow = if depth == 0 {
+        symlinks != SymlinkMode::Never
+    } else {
+        symlinks == SymlinkMode::Always
+    };
     let meta = if follow {
         fs::metadata(path)
     } else {
@@ -117,16 +141,29 @@ fn walk(path: &Path, recursive: bool, follow: bool, depth: usize) -> u64 {
     let Ok(meta) = meta else {
         return 0;
     };
+    let root_dev = root_dev.or(Some(meta.dev()));
     if meta.is_file() {
         return meta.len();
     }
     if meta.is_dir() && recursive && depth < MAX_WALK_DEPTH {
+        if one_file_system && depth > 0 && Some(meta.dev()) != root_dev {
+            return 0;
+        }
         let Ok(entries) = fs::read_dir(path) else {
             return 0;
         };
         return entries
             .flatten()
-            .map(|e| walk(&e.path(), recursive, follow, depth + 1))
+            .map(|e| {
+                walk(
+                    &e.path(),
+                    recursive,
+                    symlinks,
+                    one_file_system,
+                    root_dev,
+                    depth + 1,
+                )
+            })
             .sum();
     }
     0

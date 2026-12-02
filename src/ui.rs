@@ -22,26 +22,56 @@ extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
 }
 
-const TIOCGWINSZ: c_ulong = 0x5413;
+/// TIOCGWINSZ, the request that reads the terminal size. Its value depends on the OS.
+/// On other platforms the lookup is skipped and the default width is used.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const TIOCGWINSZ: Option<c_ulong> = Some(0x5413);
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+const TIOCGWINSZ: Option<c_ulong> = Some(0x4008_7468);
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+)))]
+const TIOCGWINSZ: Option<c_ulong> = None;
 
-/// Columns of the terminal on stdout, or 80 when unknown.
-pub fn terminal_width() -> usize {
+/// Columns of the terminal on `fd`, or 80 when unknown.
+pub fn terminal_width_fd(fd: c_int) -> usize {
     let mut ws = Winsize {
         ws_row: 0,
         ws_col: 0,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    // SAFETY: TIOCGWINSZ writes a struct winsize into the pointer we pass.
-    let rc = unsafe { ioctl(1, TIOCGWINSZ, &mut ws as *mut Winsize) };
-    if rc == 0 && ws.ws_col >= 20 {
-        return ws.ws_col as usize;
+    if let Some(request) = TIOCGWINSZ {
+        // SAFETY: TIOCGWINSZ writes a struct winsize into the pointer we pass.
+        let rc = unsafe { ioctl(fd, request, &mut ws as *mut Winsize) };
+        if rc == 0 && ws.ws_col >= 20 {
+            return ws.ws_col as usize;
+        }
     }
     std::env::var("COLUMNS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|w| *w >= 20)
         .unwrap_or(80)
+}
+
+/// Columns of the terminal on stdout, or 80 when unknown.
+pub fn terminal_width() -> usize {
+    terminal_width_fd(1)
 }
 
 /// The help screen with colors per part. Plain text when colors are off.

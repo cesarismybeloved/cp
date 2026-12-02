@@ -409,8 +409,8 @@ fn quiet_suppresses_report() {
 /// Current process umask, read from a freshly created file (0o666 & !umask).
 fn current_umask() -> u32 {
     let probe = scratch("umask").join("probe");
-    fs::write(&probe, b"").unwrap();
-    0o666 & !(fs::metadata(&probe).unwrap().permissions().mode() & 0o777)
+    fs::create_dir(&probe).unwrap();
+    0o777 & !(fs::metadata(&probe).unwrap().permissions().mode() & 0o777)
 }
 
 #[test]
@@ -790,4 +790,174 @@ fn ddlc_flag_is_hidden_and_prints_the_poem() {
         .find(|l| !l.trim().is_empty() && !l.starts_with("# "))
         .unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains(first.trim()));
+}
+
+#[test]
+fn recursive_copy_gives_new_directory_source_mode_without_p() {
+    let d = scratch("dirmode");
+    let src = d.join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("f"), b"x").unwrap();
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o750)).unwrap();
+    let dst = d.join("dst");
+
+    let out = cp(&[OsStr::new("-r"), src.as_os_str(), dst.as_os_str()]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    let mode = fs::metadata(&dst).unwrap().mode() & 0o7777;
+    assert_eq!(mode, 0o750 & !current_umask());
+}
+
+#[test]
+fn symlink_of_a_symlink_points_at_the_link_not_its_target() {
+    let d = scratch("symlink-abs");
+    fs::write(d.join("target"), b"t").unwrap();
+    symlink("target", d.join("link")).unwrap();
+    let dst = d.join("out");
+
+    let out = cp(&[
+        OsStr::new("-s"),
+        d.join("link").as_os_str(),
+        dst.as_os_str(),
+    ]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    let expected = fs::canonicalize(&d).unwrap().join("link");
+    assert_eq!(fs::read_link(&dst).unwrap(), expected);
+}
+
+#[test]
+fn preserve_timestamps_only_does_not_copy_mode() {
+    let d = scratch("preserve-ts");
+    let src = d.join("src");
+    let dst = d.join("dst");
+    fs::write(&src, b"ts").unwrap();
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
+    set_mtime(&src, 1_000_000_000);
+    fs::write(&dst, b"old").unwrap();
+    fs::set_permissions(&dst, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let out = cp(&[
+        OsStr::new("--preserve=timestamps"),
+        src.as_os_str(),
+        dst.as_os_str(),
+    ]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert_eq!(fs::metadata(&dst).unwrap().mtime(), 1_000_000_000);
+    assert_eq!(
+        fs::metadata(&dst).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn dash_s_handles_broken_source_symlink() {
+    let d = scratch("sym-broken");
+    let broken = d.join("broken");
+    symlink("does-not-exist", &broken).unwrap();
+    let dst = d.join("out");
+
+    let out = cp(&[OsStr::new("-s"), broken.as_os_str(), dst.as_os_str()]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    let expected = fs::canonicalize(&d).unwrap().join("broken");
+    assert_eq!(fs::read_link(&dst).unwrap(), expected);
+}
+
+#[test]
+fn dash_sf_replaces_symlink_pointing_to_source() {
+    let d = scratch("sym-sf");
+    let src = d.join("src");
+    fs::write(&src, b"x").unwrap();
+    let dst = d.join("dst");
+    symlink(&src, &dst).unwrap();
+
+    let out = cp(&[OsStr::new("-sf"), src.as_os_str(), dst.as_os_str()]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    let expected = fs::canonicalize(&d).unwrap().join("src");
+    assert_eq!(fs::read_link(&dst).unwrap(), expected);
+}
+
+#[test]
+fn reflink_always_does_not_truncate_existing_dest_on_failure() {
+    let d = scratch("reflink-notrunc");
+    let src = d.join("src");
+    let dst = d.join("dst");
+    fs::write(&src, b"new-content").unwrap();
+    fs::write(&dst, b"keep-existing").unwrap();
+
+    let out = cp(&[
+        OsStr::new("--reflink=always"),
+        src.as_os_str(),
+        dst.as_os_str(),
+    ]);
+    if !out.status.success() {
+        assert_eq!(fs::read(&dst).unwrap(), b"keep-existing");
+    }
+}
+
+#[test]
+fn preserve_updates_zero_mode_existing_destination() {
+    let d = scratch("zero-mode");
+    let src = d.join("src");
+    let dst = d.join("dst");
+    fs::write(&src, b"data").unwrap();
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o640)).unwrap();
+    set_mtime(&src, 1_000_000_000);
+    fs::write(&dst, b"old").unwrap();
+    fs::set_permissions(&dst, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let out = cp(&[OsStr::new("-pf"), src.as_os_str(), dst.as_os_str()]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert_eq!(fs::metadata(&dst).unwrap().mtime(), 1_000_000_000);
+    assert_eq!(
+        fs::metadata(&dst).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+}
+
+#[test]
+fn dot_source_with_trailing_slash_copies_contents() {
+    let d = scratch("dotslash");
+    let src = d.join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), b"a").unwrap();
+    let dst = d.join("dst");
+    fs::create_dir(&dst).unwrap();
+
+    let arg = format!("{}/./", src.display());
+    let out = cp(&[OsStr::new("-r"), OsStr::new(&arg), dst.as_os_str()]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"a");
+    assert!(!dst.join("src").exists());
+}
+
+#[test]
+fn no_color_after_double_dash_is_treated_as_operand() {
+    let d = scratch("dashdash-nocolor");
+    fs::write(d.join("--no-color"), b"literal").unwrap();
+    let dst = d.join("out");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_cp"))
+        .current_dir(&d)
+        .env("NO_COLOR", "1")
+        .args(["--", "--no-color", dst.to_str().unwrap()])
+        .output()
+        .expect("run cp");
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert_eq!(fs::read(&dst).unwrap(), b"literal");
+}
+
+#[test]
+fn update_follows_destination_symlink_for_mtime() {
+    let d = scratch("update-sym");
+    let src = d.join("src");
+    let target = d.join("target");
+    let link = d.join("link");
+    fs::write(&src, b"newer-src").unwrap();
+    set_mtime(&src, 1_500_000_000);
+    fs::write(&target, b"older-target").unwrap();
+    set_mtime(&target, 1_000_000_000);
+    symlink(&target, &link).unwrap();
+
+    let out = cp(&[OsStr::new("-u"), src.as_os_str(), link.as_os_str()]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert_eq!(fs::read(&target).unwrap(), b"newer-src");
 }

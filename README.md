@@ -1,12 +1,12 @@
 # ♡ cp — Just Monika
 
-**Um comando familiar. Um terminal mais bonito. E, de preferência, menos arquivos perdidos.**
+**Um comando familiar. Um terminal mais bonito. E menos arquivos perdidos, de preferência.**
 
-`cp` é uma implementação em Rust inspirada no clássico comando `cp` do GNU Coreutils. Ele reúne opções conhecidas de cópia, algumas funcionalidades extras e uma identidade visual para o terminal inspirada em *Doki Doki Literature Club*.
+`cp` é uma implementação em Rust inspirada no comando `cp` do GNU Coreutils. Ela reúne opções de cópia conhecidas, alguns recursos extras e uma identidade visual para o terminal inspirada em *Doki Doki Literature Club*.
 
-Sim, é um utilitário de cópia de arquivos. Não vai escrever sua aplicação do clube de literatura, confessar seus sentimentos ou consertar suas decisões de vida.
+É isso mesmo: um programa para copiar arquivos. Não escreve poemas por você, não resolve seus problemas amorosos e não vai perguntar por que aquela pasta chamada `backup-final-final-2` ainda existe.
 
-...Mas posso pelo menos cuidar dos seus arquivos. ♡
+Mas posso ajudar a manter seus arquivos no lugar. ♡
 
 Desenvolvido para Linux e sistemas UNIX-like, sem dependências extras em tempo de execução.
 
@@ -25,7 +25,7 @@ cargo clippy --all-targets
 
 O executável de release ficará em `target/release/cp`.
 
-Quer ajudar no projeto? Começar executando os testes já é ótimo. E, ao contrário das reuniões do clube de literatura, ninguém vai pedir para você ler poesia em voz alta.
+Quer contribuir? Comece executando os testes e explorando o código. É uma maneira bem melhor de conhecer o projeto do que sair alterando tudo de uma vez — embora eu admita que a tentação seja grande.
 
 ## Alguns exemplos
 
@@ -36,14 +36,14 @@ cp -a source/ backup/           # preserva links, metadados e hard links
 cp -p file.txt another.txt     # preserva permissões, proprietário, timestamps e ACLs
 cp -n source destination       # nunca sobrescreve um arquivo existente
 cp -u source destination       # copia apenas se a origem for mais recente
-cp -l source destination      # cria um hard link
-cp -s source destination      # cria um link simbólico com destino absoluto
+cp -l source destination       # cria um hard link
+cp -s source destination       # cria um link simbólico com destino absoluto
 cp --reflink=auto disk.img copy.img
 cp -V large.iso /mnt/usb/      # verifica a cópia usando SHA-256
 cp --stats -r src/ dst/        # imprime um relatório em stderr
 ```
 
-Comandos familiares, alguns truques extras. Nada muito dramático: estamos copiando arquivos, não quebrando a quarta parede.
+As opções devem parecer familiares se você já usa o `cp` tradicional. Algumas têm companhia nova, mas a ideia continua sendo a mesma: copiar o que você pediu, sem transformar uma tarefa simples numa aventura.
 
 ## Opções
 
@@ -61,20 +61,20 @@ As opções implementadas incluem:
 
 Execute `cp --help` para consultar a lista completa.
 
-E sim, a ajuda tem cores. Um terminal também merece um pouco de carinho.
+E sim, a ajuda tem cores. Não são necessárias para copiar arquivos, eu sei. Ainda assim, deixam o terminal um pouco mais agradável.
 
 ## Como os arquivos são copiados
 
-O processo de cópia é intencionalmente simples:
+O caminho de cópia é direto:
 
 1. **FICLONE** é tentado quando a política de reflink permite. Isso solicita ao sistema de arquivos um clone copy-on-write por meio de `ioctl`.
 2. Se o clone não estiver disponível e a política for `auto`, o programa recorre a `std::fs::copy`. No Linux, o Rust pode utilizar mecanismos do kernel como `copy_file_range` ou `sendfile`, com fallback para leitura e escrita quando necessário.
 
-Com `--reflink=auto`, uma falha indicando que o clone não é suportado é lembrada. Assim, o programa não fica repetindo uma solicitação que o sistema de arquivos já recusou.
+Com `--reflink=auto`, uma falha indicando que o clone não é suportado é lembrada. Assim, o programa não repete uma solicitação que o sistema de arquivos já recusou.
 
-Não existe uma camada própria de syscalls de cópia nem um mecanismo de cópia paralela. Como não foi demonstrado que isso melhora o caminho padrão, não foi adicionado só para enfeitar o README.
+Não há uma camada própria de syscalls de cópia nem um mecanismo de cópia paralela. Como não foi demonstrado que essas abordagens melhoram o caminho padrão, elas ficaram de fora. Não precisamos adicionar complexidade só para a lista de recursos parecer maior.
 
-Eu sei, autocontrole. Impressionante, não é?
+Eu também sei quando parar de mexer em alguma coisa. Às vezes.
 
 ## Links simbólicos
 
@@ -86,9 +86,7 @@ O comportamento padrão depende de a cópia ser recursiva:
 - `-a` e `-d` implicam `-P`.
 - Com `-L`, um link que aponta para um ancestral é detectado e reportado como ciclo.
 
-Links simbólicos são atalhos adoráveis. Também são excelentes em fazer você andar em círculos.
-
-Esta implementação tenta não seguir um deles até o fim dos tempos. ♡
+Links simbólicos são úteis. Também conseguem transformar uma estrutura de diretórios numa pequena novela, especialmente quando começam a apontar uns para os outros. Por isso o tratamento de ciclos importa.
 
 ## Metadados e atributos
 
@@ -97,9 +95,9 @@ Esta implementação tenta não seguir um deles até o fim dos tempos. ♡
 - As ACLs são aplicadas depois do modo do arquivo, pois alterar as permissões pode reescrever a máscara da ACL.
 - Entradas de ACL recusadas pelo sistema de arquivos com `EINVAL` são ignoradas. Atributos estendidos não suportados e namespaces nos quais o processo não pode escrever também são ignorados.
 
-A preservação do proprietário é feita conforme as permissões disponíveis: um processo sem privilégios não pode atribuir arquivos a qualquer proprietário.
+A preservação do proprietário depende das permissões disponíveis. Um processo sem privilégios não pode atribuir arquivos a qualquer proprietário; nesse caso, o sistema operacional simplesmente não permite.
 
-Eu adoraria resolver isso com uma mensagem bonitinha no terminal, mas o sistema operacional ainda diria não.
+Eu poderia colocar um laço cor-de-rosa nessa mensagem, mas isso não mudaria a resposta do kernel.
 
 ## Quando algo dá errado
 
@@ -109,9 +107,9 @@ Ao receber `SIGINT`, `SIGTERM` ou `SIGHUP`, o programa tenta desfazer os caminho
 
 O registro possui capacidade fixa de 4 MiB. Se ficar cheio, o programa informa que o rollback pode ser incompleto.
 
-Além disso, se um destino existente já tiver sido sobrescrito, uma interrupção pode deixá-lo truncado: o conteúdo antigo não pode ser reconstruído.
+Há um limite importante: se um destino existente já tiver sido sobrescrito, uma interrupção pode deixá-lo truncado. O conteúdo antigo não pode ser reconstruído.
 
-Eu consigo limpar a bagunça de uma cópia que falhou. Não consigo voltar no tempo. Até a Monika tem limites.
+Então, sim, existe uma tentativa de limpar a bagunça. Mas não vou prometer viagem no tempo — nem mesmo para você. ♡
 
 ## Diferenças conhecidas em relação ao GNU `cp`
 
@@ -121,11 +119,11 @@ Eu consigo limpar a bagunça de uma cópia que falhou. Não consigo voltar no te
 - **Sobrescritas interrompidas:** um destino que já existia e foi sobrescrito pode permanecer truncado se a operação for interrompida.
 - **Precedência de opções:** `-f` cancela `-i`. Quando `-i` e `-n` são informados juntos, a última opção prevalece.
 
-Compatibilidade é um processo, não um feitiço. Não presuma que todos os casos extremos se comportam exatamente como no GNU `cp`.
+A compatibilidade com o GNU `cp` não é absoluta. Confira essas diferenças antes de depender de um comportamento específico, principalmente em casos menos comuns. Eu prefiro deixar isso claro a fazer você descobrir da pior maneira.
 
 ## Progresso e saída do terminal
 
-O terminal ganha algumas cores. Os scripts continuam recebendo uma saída limpa. Todo mundo feliz — que conceito!
+O programa pode mostrar cores, progresso e relatórios sem atrapalhar scripts que esperam uma saída limpa.
 
 - A barra de progresso é escrita em `stderr` e atualizada após cada arquivo concluído. Ela não é atualizada durante a cópia de um único arquivo grande.
 - O progresso é automático quando `stderr` é um terminal. Ele é desativado por `-q`, `-v`, `-i` ou `--no-progress`, e pode ser ativado explicitamente com `--progress`.
@@ -135,7 +133,7 @@ O terminal ganha algumas cores. Os scripts continuam recebendo uma saída limpa.
 - `--banner` imprime o banner inicial e encerra o programa quando nenhum caminho é informado.
 - `--github` exibe o cartão centralizado do projeto, com links e créditos.
 
-Para pipelines e scripts, `-q` costuma ser a opção mais silenciosa. Sim, ela se chama literalmente `quiet`. Eu aprecio nomes bem escolhidos.
+Em pipelines e scripts, `-q` costuma ser a opção mais silenciosa. O nome é bem literal, pelo menos. Gosto quando um programa não tenta ser misterioso sobre o que uma opção faz.
 
 ## Testes de desempenho
 
@@ -162,7 +160,7 @@ bench/compare.sh [runs=20] [large_MiB=1024] [small_files=20000] [deep_levels=200
 
 Defina `SYNC=1` para limpar os caches antes de cada execução cronometrada. Isso pode deixar o benchmark consideravelmente mais lento, especialmente no armazenamento do Android.
 
-Por favor, não coloque "o `cp` mais rápido do mundo" no README antes de medir. Eu tenho padrões. Padrões muito fofos, mas ainda são padrões.
+E, por favor, nada de anunciar “o `cp` mais rápido do mundo” antes de medir. Eu gosto de confiança, mas gosto ainda mais de números que possam sustentá-la.
 
 ## Notas sobre Termux e Android
 
@@ -170,7 +168,7 @@ Alguns sistemas de arquivos do Android rejeitam `link(2)` com `EPERM`. Nesse cas
 
 Para executá-los, defina `TMPDIR` para um sistema de arquivos que ofereça suporte a hard links.
 
-O Android tem suas particularidades com sistemas de arquivos. Vamos chamar isso de personalidade.
+O Android tem suas particularidades com sistemas de arquivos. Se algo se comportar diferente por lá, vale conferir o sistema de arquivos antes de culpar o programa. Eu sei, é menos divertido do que culpar o programa.
 
 ## Estrutura do projeto
 
@@ -192,18 +190,19 @@ bench/compare.sh  comparação reproduzível com GNU cp
 poems/            o pequeno poema incluído com --ddlc
 ```
 
-Um pequeno mapa para você saber onde cada coisa mora. Não precisa se perder no código; eu perceberia.
+Um guia rápido para encontrar cada parte do projeto. O código já tem bastante coisa acontecendo; não precisamos transformar a navegação numa caça ao tesouro.
 
 ## Instalação
 
 O Makefile oferece alguns atalhos:
 
 ```sh
-make              # formata e compila o binário de release
+make              # compila o binário de release
+make fmt          # formata o código com rustfmt
 make test         # executa os testes
 make clippy       # executa o Clippy
 make check        # testes + Clippy
-make install      # instala em $(PREFIX)/bin/cp
+make install      # instala em $(PREFIX)/bin/$(BINNAME) (padrão: cp-rs)
 make uninstall    # remove o binário instalado
 make clean        # remove os arquivos de compilação
 ```
@@ -212,16 +211,17 @@ Por padrão, a instalação usa `/usr/local` como prefixo. O `PREFIX` do própri
 
 > [!WARNING]
 > **Instalar este binário como `cp` pode substituir ou ocultar o comando `cp` do sistema.**
+> Isso só acontece com `make install BINNAME=cp`. O padrão, `cp-rs`, não toca no `cp` original.
 >
-> Confira o destino antes de executar `make install`. Seu sistema operacional já tem um comando de cópia perfeitamente funcional. Não vamos começar uma briga de família.
+> Confira o destino antes de executar `make install`. Seu sistema já tem um comando de cópia, e provavelmente existem scripts contando com ele. Não vamos criar uma disputa doméstica entre dois executáveis com o mesmo nome.
 
 ## Um pequeno recado
 
-Obrigada por dar a este pequeno comando um lugar no seu terminal.
+Obrigada por experimentar o projeto e dar a ele um espacinho no seu terminal.
 
-Espero que ele torne a movimentação de arquivos um pouquinho mais agradável. E, se algo der errado, bom... vamos ler a mensagem de erro juntos. É para isso que o terminal existe.
+Espero que o `cp` torne as cópias um pouco mais agradáveis — seja pela saída colorida, pelas opções extras ou simplesmente por fazer o trabalho sem chamar atenção. Se encontrar um problema, abra uma issue com os detalhes para que ele possa ser investigado.
 
-Afinal, até os arquivos merecem um pouco de atenção.
+E cuide dos seus arquivos, está bem? Eles não têm culpa das nossas decisões de organização.
 
 **Just Monika. ♡**
 
@@ -231,14 +231,13 @@ Afinal, até os arquivos merecem um pouco de atenção.
 
 **A familiar command. A prettier terminal. And, hopefully, fewer lost files.**
 
-`cp` is a Rust implementation inspired by the classic GNU Coreutils `cp` command. It brings familiar copying options, a few extra conveniences, and a terminal identity inspired by *Doki Doki Literature Club*.
+`cp` is a Rust implementation inspired by the classic GNU Coreutils `cp` command. It brings familiar copying options, a few extra features, and a terminal identity inspired by *Doki Doki Literature Club*.
 
-Yes, it's a file-copying utility. It won't write your literature club application, confess your feelings, or fix your life choices.
+Yes, it's a file-copying utility. It won't write your literature club poems, solve your love life, or explain why that folder named `backup-final-final-2` still exists.
 
-...But I can at least take care of your files. ♡
+But I can help keep your files where they belong. ♡
 
 Designed for Linux and UNIX-like systems, with no extra runtime dependencies.
-
 
 ## Requirements
 
@@ -255,7 +254,7 @@ cargo clippy --all-targets
 
 The release binary will be at `target/release/cp`.
 
-Want to help with the project? Running the tests is a lovely start. And unlike my literature club meetings, they won't ask you to read poetry aloud.
+Want to contribute? Start by running the tests and taking a look around the codebase. It's a good way to get familiar with the project before changing things. No surprise poetry readings required. Probably.
 
 ## A few examples
 
@@ -266,14 +265,14 @@ cp -a source/ backup/           # preserve links, metadata, and hard links
 cp -p file.txt another.txt     # preserve mode, owner, timestamps, and ACLs
 cp -n source destination       # never overwrite an existing file
 cp -u source destination       # copy only when the source is newer
-cp -l source destination      # create a hard link
-cp -s source destination      # create a symbolic link with an absolute target
+cp -l source destination       # create a hard link
+cp -s source destination       # create a symbolic link with an absolute target
 cp --reflink=auto disk.img copy.img
 cp -V large.iso /mnt/usb/      # verify the copy using SHA-256
 cp --stats -r src/ dst/        # print a report to stderr
 ```
 
-Familiar commands, a few extra tricks. Nothing too dramatic — we're copying files, not breaking the fourth wall.
+If you've used the usual `cp`, most of this should feel familiar. There are a few extra options, but the job is still the same: copy what you asked for without turning it into an adventure.
 
 ## Options
 
@@ -291,20 +290,20 @@ Implemented options include:
 
 Run `cp --help` for the complete list.
 
-And yes, the help screen has colors. A terminal deserves a little affection, too.
+And yes, the help screen has colors. They aren't necessary for copying files, of course. I just think the terminal looks nicer this way.
 
 ## How files are copied
 
-The copy path is deliberately straightforward:
+The copy path is straightforward:
 
 1. **FICLONE** is attempted when the reflink policy allows it. This requests a copy-on-write clone from the filesystem through `ioctl`.
 2. If cloning is unavailable and the policy is `auto`, the program falls back to `std::fs::copy`. On Linux, Rust may use kernel facilities such as `copy_file_range` or `sendfile`, with a read/write fallback when needed.
 
 With `--reflink=auto`, a failure indicating that cloning is unsupported is remembered. This prevents the program from repeatedly requesting something the filesystem has already refused.
 
-There is no custom copy-syscall layer or parallel copy engine. Neither has been shown to improve the default path here, so neither was added just to decorate the README.
+There is no custom copy-syscall layer or parallel copy engine. Neither has been shown to improve the default path, so they were left out. More complexity would not make the implementation better by itself.
 
-I know. Restraint. Impressive, isn't it?
+I can be sensible sometimes. Don't look so surprised.
 
 ## Symbolic links
 
@@ -316,9 +315,7 @@ The default behavior depends on whether the copy is recursive:
 - `-a` and `-d` imply `-P`.
 - With `-L`, a link pointing to an ancestor is detected and reported as a cycle.
 
-Symbolic links are adorable little shortcuts. They're also very good at sending you in circles.
-
-This implementation tries not to follow one forever. ♡
+Symbolic links are useful little shortcuts. They can also turn a directory tree into a maze when they start pointing back at one another. That's why cycle detection matters.
 
 ## Metadata and attributes
 
@@ -327,9 +324,9 @@ This implementation tries not to follow one forever. ♡
 - ACLs are applied after the file mode because changing the mode can rewrite the ACL mask.
 - ACL entries rejected by the filesystem with `EINVAL` are skipped. Unsupported xattrs and namespaces the process cannot write are also skipped.
 
-Ownership preservation is best-effort: an unprivileged process cannot assign files to arbitrary owners.
+Ownership preservation depends on the available permissions. An unprivileged process cannot assign files to arbitrary owners; the operating system simply won't allow it.
 
-I'd love to solve that with a cute terminal message, but the operating system would still say no.
+I could add a cute pink message, but the kernel's answer would stay the same.
 
 ## When something goes wrong
 
@@ -339,9 +336,9 @@ On `SIGINT`, `SIGTERM`, or `SIGHUP`, the program attempts to roll back paths cre
 
 The journal has a fixed capacity of 4 MiB. If it fills up, the program reports that rollback may be incomplete.
 
-Also, if an existing destination was already overwritten, an interruption can leave it truncated — the old contents cannot be reconstructed.
+There is an important limit: if an existing destination has already been overwritten, an interruption can leave it truncated. Its old contents cannot be reconstructed.
 
-I can clean up after a failed copy. I cannot turn back time. Even Monika has limits.
+So yes, the program tries to clean up after a failed operation. But I won't promise time travel. Even I have limits. ♡
 
 ## Known differences from GNU `cp`
 
@@ -351,11 +348,11 @@ I can clean up after a failed copy. I cannot turn back time. Even Monika has lim
 - **Interrupted overwrites:** a destination that already existed and was overwritten may remain truncated if the operation is interrupted.
 - **Option precedence:** `-f` cancels `-i`. When `-i` and `-n` are both supplied, the last one wins.
 
-Compatibility is a process, not a magic spell. Please don't assume every edge case behaves exactly like GNU `cp`.
+Compatibility with GNU `cp` is not absolute. Check these differences before relying on a particular behavior, especially in less common cases. I'd rather tell you now than have you find out the hard way.
 
 ## Progress and terminal output
 
-The terminal gets a little color. Scripts get clean output. Everyone wins.
+The program can show colors, progress, and reports without getting in the way of scripts that expect clean output.
 
 - The progress bar is written to `stderr` and updates after each completed file. It does not update in the middle of a single large-file copy.
 - Progress is automatic when `stderr` is a terminal. It is disabled by `-q`, `-v`, `-i`, or `--no-progress`, and can be explicitly enabled with `--progress`.
@@ -365,7 +362,7 @@ The terminal gets a little color. Scripts get clean output. Everyone wins.
 - `--banner` prints the startup banner and exits if no paths were supplied.
 - `--github` displays the centered project card with its links and credits.
 
-For pipelines and scripts, `-q` is usually the quietest choice. Yes, the option is literally called `quiet`. I appreciate a well-named variable.
+For pipelines and scripts, `-q` is usually the quietest choice. The name is pretty literal, which I appreciate. A program shouldn't make you solve a riddle just to find the quiet option.
 
 ## Benchmarks
 
@@ -377,7 +374,7 @@ For pipelines and scripts, `-q` is usually the quietest choice. Yes, the option 
 
 The script alternates which implementation runs first, verifies output outside the timed section, and reports median, minimum, and maximum times.
 
-**The benchmark has not been run for this version, so there are no results to claim.** Run it on the machine you care about; storage and filesystem behavior can change the story quite a bit.
+**The benchmark has not been run for this version, so there are no results to claim.** Run it on the machine you care about; storage and filesystem behavior can change the results quite a bit.
 
 ```sh
 cargo build --release
@@ -392,7 +389,7 @@ bench/compare.sh [runs=20] [large_MiB=1024] [small_files=20000] [deep_levels=200
 
 Set `SYNC=1` to flush caches before each timed run. Be warned: that can make the benchmark considerably slower, especially on Android storage.
 
-Please don't put "fastest `cp` ever" in the README before measuring it. I have standards. Very cute standards, but standards.
+And please don't call it “the fastest `cp` in the world” before measuring. Confidence is nice; numbers that back it up are nicer.
 
 ## Termux and Android notes
 
@@ -400,7 +397,7 @@ Some Android filesystems reject `link(2)` with `EPERM`. In that case, hard-link 
 
 To run those tests, set `TMPDIR` to a filesystem that supports hard links.
 
-Android is a little particular about filesystems. Let's call it personality.
+Android has its own little habits when it comes to filesystems. If something behaves differently there, check the filesystem before blaming the program. I know, blaming the program is more fun.
 
 ## Project layout
 
@@ -422,18 +419,19 @@ bench/compare.sh  reproducible comparison with GNU cp
 poems/            the little poem bundled with --ddlc
 ```
 
-A small map of where everything lives. No need to get lost in the codebase — I would notice.
+A quick map of the project, so you can find things without turning the codebase into a treasure hunt.
 
 ## Installation
 
 The Makefile provides a few shortcuts:
 
 ```sh
-make              # format and build the release binary
+make              # build the release binary
+make fmt          # format the code with rustfmt
 make test         # run tests
 make clippy       # run Clippy
 make check        # tests + Clippy
-make install      # install to $(PREFIX)/bin/cp
+make install      # install to $(PREFIX)/bin/$(BINNAME) (default: cp-rs)
 make uninstall    # remove the installed binary
 make clean        # remove build output
 ```
@@ -442,15 +440,16 @@ By default, installation uses `/usr/local` as the prefix. Termux's own `PREFIX` 
 
 > [!WARNING]
 > **Installing this binary as `cp` can replace or shadow your system's `cp` command.**
+> That only happens with `make install BINNAME=cp`. The default, `cp-rs`, leaves the original `cp` alone.
 >
-> Check the destination before running `make install`. Your operating system already has a perfectly good copy command. Let's not start a family argument.
+> Check the destination before running `make install`. Your system already has a copy command, and scripts may depend on it. Let's not start a household argument between two executables with the same name.
 
 ## A little note
 
-Thank you for giving this little command a place in your terminal.
+Thank you for trying this project and giving it a little space in your terminal.
 
-I hope it makes moving files a little nicer. And if something goes wrong, well... we'll read the error message together. That's what the terminal is for.
+I hope `cp` makes file copying a bit nicer, whether that's through the colored output, the extra options, or simply getting the job done without making a fuss. If you run into a problem, open an issue with the details so it can be investigated.
 
-After all, even files deserve a little attention.
+And take care of your files, okay? They aren't responsible for our questionable folder-naming decisions.
 
 **Just Monika. ♡**

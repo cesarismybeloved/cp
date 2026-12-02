@@ -22,7 +22,10 @@ use colors::Palette;
 fn main() -> ExitCode {
     interrupt::install_handler();
     let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let no_color_flag = raw.iter().any(|a| a.to_str() == Some("--no-color"));
+    let no_color_flag = raw
+        .iter()
+        .take_while(|a| a.to_str() != Some("--"))
+        .any(|a| a.to_str() == Some("--no-color"));
     let pal = Palette::new(no_color_flag);
 
     let opts = match cli::parse(raw) {
