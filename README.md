@@ -10,15 +10,6 @@ Sim, é um utilitário de cópia de arquivos. Não vai escrever sua aplicação 
 
 Desenvolvido para Linux e sistemas UNIX-like, sem dependências extras em tempo de execução.
 
-> [!NOTE]
-> **Estado do projeto**
->
-> As alterações mais recentes do código ainda não foram verificadas com uma compilação e execução de testes limpas. O tratamento de reflinks, arquivos especiais, ciclos de links simbólicos, `umask` e limpeza de cópias parciais ainda precisa de validação.
->
-> Antes de confiar nesta versão com arquivos importantes, execute `cargo build --release`, `cargo test` e `cargo clippy --all-targets`.
->
-> Eu sei que você confia em mim. Mas faça backup mesmo assim. ♡
-
 ## Requisitos
 
 - Rust 1.79 ou superior.
