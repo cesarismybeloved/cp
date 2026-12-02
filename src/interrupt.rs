@@ -1,0 +1,140 @@
+//! Interrupt rollback.
+//!
+//! Every path this run creates is appended to a journal. On SIGINT, SIGTERM or SIGHUP
+//! the handler walks the journal backwards and removes those paths. Children are always
+//! journaled after their parents, so backwards order empties each directory before its
+//! rmdir. Paths that existed before the run are never journaled, so they are never removed.
+//!
+//! The handler is async-signal-safe. The journal is append-only, and an entry is written
+//! completely before LEN is published with Release, so the handler reads only finished
+//! entries. The handler uses only unlink(2), rmdir(2), write(2) and _exit(2).
+
+use std::ffi::{c_char, c_int, c_void};
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+
+const CAP: usize = 4 * 1024 * 1024;
+const MAX_PATH: usize = 4096;
+const TAG_FILE: u8 = b'f';
+const TAG_DIR: u8 = b'd';
+
+const SIGHUP: c_int = 1;
+const SIGINT: c_int = 2;
+const SIGTERM: c_int = 15;
+
+/// Entries are `[tag][path bytes][0]`, back to back.
+static JOURNAL: [AtomicU8; CAP] = [const { AtomicU8::new(0) }; CAP];
+static LEN: AtomicUsize = AtomicUsize::new(0);
+static OVERFLOW: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy)]
+pub enum Kind {
+    File,
+    Dir,
+}
+
+extern "C" {
+    fn signal(signum: c_int, handler: usize) -> usize;
+    fn unlink(path: *const c_char) -> c_int;
+    fn rmdir(path: *const c_char) -> c_int;
+    fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
+    fn _exit(status: c_int) -> !;
+}
+
+/// Journals `path` as created by this run. Called from the main thread only.
+pub fn record(kind: Kind, path: &Path) {
+    let bytes = path.as_os_str().as_bytes();
+    let len = LEN.load(Ordering::Relaxed);
+    let need = bytes.len() + 2;
+    if bytes.is_empty() || bytes.len() >= MAX_PATH || len + need > CAP {
+        OVERFLOW.store(true, Ordering::Relaxed);
+        return;
+    }
+    let tag = match kind {
+        Kind::File => TAG_FILE,
+        Kind::Dir => TAG_DIR,
+    };
+    JOURNAL[len].store(tag, Ordering::Relaxed);
+    for (i, &b) in bytes.iter().enumerate() {
+        JOURNAL[len + 1 + i].store(b, Ordering::Relaxed);
+    }
+    JOURNAL[len + 1 + bytes.len()].store(0, Ordering::Relaxed);
+    LEN.store(len + need, Ordering::Release);
+}
+
+/// Like `fs::create_dir_all`, but every directory it creates is journaled first.
+pub fn create_dir_all_journaled(path: &Path) -> io::Result<()> {
+    let mut missing = Vec::new();
+    let mut cur = Some(path);
+    while let Some(p) = cur {
+        if p.as_os_str().is_empty() || p.is_dir() {
+            break;
+        }
+        missing.push(p);
+        cur = p.parent();
+    }
+    for dir in missing.into_iter().rev() {
+        record(Kind::Dir, dir);
+        match fs::create_dir(dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Signal handler: undoes the journal from the newest entry to the oldest, then exits.
+extern "C" fn on_interrupt(sig: c_int) {
+    let mut end = LEN.load(Ordering::Acquire);
+    let mut buf = [0u8; MAX_PATH + 1];
+    while end > 0 {
+        let term = end - 1; // terminator of the newest remaining entry
+        let mut start = term;
+        // The previous entry ends in a 0 byte; the tag byte sits right after it.
+        while start > 0 && JOURNAL[start - 1].load(Ordering::Relaxed) != 0 {
+            start -= 1;
+        }
+        let tag = JOURNAL[start].load(Ordering::Relaxed);
+        let plen = term - start - 1;
+        if plen > 0 && plen < MAX_PATH {
+            for (i, slot) in buf.iter_mut().enumerate().take(plen) {
+                *slot = JOURNAL[start + 1 + i].load(Ordering::Relaxed);
+            }
+            buf[plen] = 0;
+            // SAFETY: buf is NUL-terminated within its bounds.
+            unsafe {
+                if tag == TAG_DIR {
+                    rmdir(buf.as_ptr() as *const c_char);
+                } else {
+                    unlink(buf.as_ptr() as *const c_char);
+                }
+            }
+        }
+        end = start;
+    }
+    let msg: &[u8] = if OVERFLOW.load(Ordering::Relaxed) {
+        b"\ncp: interrupted; journal was full, rollback is incomplete\n"
+    } else {
+        b"\ncp: interrupted; removed what this run created\n"
+    };
+    // SAFETY: write(2) and _exit(2) are async-signal-safe.
+    unsafe {
+        write(2, msg.as_ptr() as *const c_void, msg.len());
+        _exit(128 + sig)
+    }
+}
+
+/// Installs the rollback handler for SIGHUP, SIGINT and SIGTERM.
+pub fn install_handler() {
+    let handler = on_interrupt as extern "C" fn(c_int) as usize;
+    for sig in [SIGHUP, SIGINT, SIGTERM] {
+        // SAFETY: the handler only performs async-signal-safe operations.
+        unsafe {
+            signal(sig, handler);
+        }
+    }
+}

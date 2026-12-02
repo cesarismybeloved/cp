@@ -1,0 +1,16 @@
+[package]
+name = "cp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.79"
+description = "A GNU cp-inspired file copier in Rust with a DDLC-inspired terminal identity"
+license = "MIT"
+
+# Zero external dependencies: everything comes from std.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
