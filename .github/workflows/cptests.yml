@@ -1,5 +1,5 @@
 
-name: CI
+name: cptests
 
 on:
   push:
@@ -12,74 +12,6 @@ permissions:
   contents: read
 
 jobs:
-  android:
-    name: Android (Bionic)
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-linux-android
-
-      - name: Install Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools        
-      - name: Install NDK
-        run: sdkmanager "ndk;27.2.12479018"
-
-      - name: Configure Android linker
-        run: |
-          NDK="$ANDROID_HOME/ndk/27.2.12479018"
-          echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android35-clang" >> "$GITHUB_ENV"
-
-      - name: Build Android binary
-        run: cargo build --target x86_64-linux-android
-
-      - name: Build unit tests
-        run: cargo test --bin cp --target x86_64-linux-android --no-run --message-format=json > artifacts.json
-
-      - name: Locate test executable
-        run: |
-          python3 - <<'PY'
-          import json
-          for line in open("artifacts.json"):
-              try:
-                  item = json.loads(line)
-              except json.JSONDecodeError:
-                  continue
-              if item.get("reason") == "compiler-artifact":
-                  if item.get("profile", {}).get("test") and "bin" in item.get("target", {}).get("kind", []):
-                      path = item.get("executable")
-                      if path:
-                          with open("test-binary.txt", "w") as f:
-                              f.write(path)
-                          break
-          PY
-          echo "TEST_BINARY=$(cat test-binary.txt)" >> "$GITHUB_ENV"
-
-      - name: Run on Android Emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          script: |
-            adb push "$GITHUB_WORKSPACE/target/x86_64-linux-android/debug/cp" /data/local/tmp/cp
-            adb push "$TEST_BINARY" /data/local/tmp/cp-tests
-
-            adb shell chmod 755 /data/local/tmp/cp /data/local/tmp/cp-tests
-
-            adb shell /data/local/tmp/cp-tests
-
-            adb shell 'echo "Android smoke test" > /data/local/tmp/source.txt'
-            adb shell /data/local/tmp/cp /data/local/tmp/source.txt /data/local/tmp/destination.txt
-            adb shell 'cmp /data/local/tmp/source.txt /data/local/tmp/destination.txt'
-
   linux:
     name: Linux (glibc)
     runs-on: ubuntu-latest
@@ -118,4 +50,90 @@ jobs:
 
       - name: Compile check
         run: cargo check --all-targets
+
+  android:
+    name: Android (Bionic)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android NDK
+        run: sdkmanager "ndk;27.2.12479018"
+
+      - name: Configure Android linker
+        run: |
+          NDK="$ANDROID_HOME/ndk/27.2.12479018"
+          echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android35-clang" >> "$GITHUB_ENV"
+
+      - name: Build Android binary
+        run: cargo build --target x86_64-linux-android
+
+      - name: Build Android tests
+        run: cargo test --bin cp --target x86_64-linux-android --no-run --message-format=json > artifacts.json
+
+      - name: Locate test executable
+        run: |
+          python3 - <<'PY'
+          import json
+
+          for line in open("artifacts.json"):
+              try:
+                  item = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+
+              if item.get("reason") == "compiler-artifact":
+                  if item.get("profile", {}).get("test"):
+                      if "bin" in item.get("target", {}).get("kind", []):
+                          path = item.get("executable")
+                          if path:
+                              with open("test-binary.txt", "w") as f:
+                                  f.write(path)
+                              break
+          PY
+          echo "TEST_BINARY=$(cat test-binary.txt)" >> "$GITHUB_ENV"
+
+      - name: Prepare KVM
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo "KVM available"
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          else
+            echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run on Android Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-linux-hw-accel: false
+          emulator-boot-timeout: 600
+          script: |
+            adb devices
+            adb push target/x86_64-linux-android/debug/cp /data/local/tmp/cp
+            adb push "$TEST_BINARY" /data/local/tmp/cp-tests
+
+            adb shell chmod 755 /data/local/tmp/cp /data/local/tmp/cp-tests
+
+            adb shell /data/local/tmp/cp-tests
+
+            adb shell 'echo "Android smoke test" > /data/local/tmp/source.txt'
+            adb shell /data/local/tmp/cp /data/local/tmp/source.txt /data/local/tmp/destination.txt
+            adb shell 'cmp /data/local/tmp/source.txt /data/local/tmp/destination.txt'
 
